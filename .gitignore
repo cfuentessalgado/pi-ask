@@ -1,0 +1,85 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+
+# Build outputs
+dist/
+build/
+out/
+lib/
+*.tsbuildinfo
+
+# Test and coverage outputs
+coverage/
+.nyc_output/
+.vitest/
+.playwright/
+playwright-report/
+test-results/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Environment and local config
+.env
+.env.*
+!.env.example
+!.env.sample
+*.local
+
+# Runtime/temp files
+.tmp/
+tmp/
+temp/
+.cache/
+*.pid
+*.seed
+*.pid.lock
+
+# Package manager caches
+.npm/
+.pnpm-store/
+.yarn/install-state.gz
+
+# IDE/editor files
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# Misc archives/artifacts
+*.tgz
+*.tar.gz
+*.zip
+
+# Pi/package local artifacts
+.pi/
+pi-cache/
+
+# docs
+specs
