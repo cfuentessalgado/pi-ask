@@ -10,8 +10,8 @@ type AskQuestion = {
   header?: string;
   question: string;
   options: AskOption[];
-  multiple?: boolean;
-  custom?: boolean;
+  multiple: boolean;
+  custom: boolean;
 };
 
 type AskAnswer = {
@@ -19,17 +19,111 @@ type AskAnswer = {
   selected: string[];
 };
 
+type AskParams = {
+  questions?: Array<{
+    header?: string;
+    question: string;
+    options: AskOption[];
+    multiple?: boolean;
+    custom?: boolean;
+  }>;
+};
+
+type CustomComponent = {
+  render(width: number): string[];
+  handleInput?(data: string): void;
+  invalidate(): void;
+};
+
+type QuestionSelectResult =
+  | { type: "submit"; selected: string[] }
+  | { type: "custom"; selected: string[] }
+  | { type: "cancel" };
+
+type UiContext = {
+  ui: {
+    input(header: string, question: string, options: { signal: AbortSignal }): Promise<unknown>;
+    select(question: string, choices: string[], options: { signal: AbortSignal }): Promise<string | undefined>;
+    custom?<T>(factory: (tui: { requestRender(): void }, theme: unknown, keybindings: unknown, done: (result: T) => void) => CustomComponent): Promise<T>;
+    notify(title: string, level: "info" | "success" | "warning" | "error"): void;
+  };
+};
+
+type ToolUpdate = {
+  content: Array<{ type: "text"; text: string }>;
+};
+
 const CUSTOM_CHOICE = "Custom answer…";
 const DONE_CHOICE = "Done";
-const CANCEL_CHOICE = "Cancel ask";
+const CANCEL_CHOICE = "Cancel question";
 
-function optionText(option: AskOption): string {
-  return option.description ? `${option.label} — ${option.description}` : option.label;
+class AskCancelled extends Error {
+  constructor(message = "question was cancelled") {
+    super(message);
+    this.name = "AskCancelled";
+  }
 }
 
-function optionLabel(choice: string, options: AskOption[]): string {
-  const match = options.find((option) => optionText(option) === choice || option.label === choice);
-  return match?.label ?? choice;
+function abortIfNeeded(signal: AbortSignal) {
+  if (signal.aborted) throw new AskCancelled();
+}
+
+function normalizeAskInput(params: AskParams): AskQuestion[] {
+  return (params.questions ?? []).map((question) => ({
+    ...question,
+    multiple: question.multiple ?? false,
+    custom: question.custom ?? true,
+  }));
+}
+
+class ChoiceSet {
+  private readonly selected = new Set<string>();
+  private readonly options: AskOption[];
+
+  constructor(options: AskOption[]) {
+    this.options = options;
+  }
+
+  singleChoices(includeCustom: boolean): string[] {
+    return [...this.optionChoices(), ...(includeCustom ? [CUSTOM_CHOICE] : []), CANCEL_CHOICE];
+  }
+
+  multipleChoices(includeCustom: boolean): string[] {
+    return [
+      ...this.options.map((option) => `${this.selected.has(option.label) ? "✓" : " "} ${this.optionText(option)}`),
+      ...(includeCustom ? [CUSTOM_CHOICE] : []),
+      DONE_CHOICE,
+      CANCEL_CHOICE,
+    ];
+  }
+
+  selectedLabels(): string[] {
+    return Array.from(this.selected);
+  }
+
+  selectedSummary(): string {
+    const selected = this.selectedLabels();
+    return selected.length > 0 ? `\n\nSelected: ${selected.join("; ")}` : "";
+  }
+
+  labelForChoice(choice: string): string {
+    const normalized = choice.replace(/^[✓ ]\s/, "");
+    const match = this.options.find((option) => this.optionText(option) === normalized || option.label === normalized);
+    return match?.label ?? normalized;
+  }
+
+  toggle(label: string) {
+    if (this.selected.has(label)) this.selected.delete(label);
+    else this.selected.add(label);
+  }
+
+  private optionChoices(): string[] {
+    return this.options.map((option) => this.optionText(option));
+  }
+
+  private optionText(option: AskOption): string {
+    return option.description ? `${option.label} — ${option.description}` : option.label;
+  }
 }
 
 function questionTitle(question: AskQuestion, index: number, total: number): string {
@@ -48,75 +142,198 @@ function formatAnswers(answers: AskAnswer[]): string {
   ].join("\n");
 }
 
-function abortIfNeeded(signal: AbortSignal) {
-  if (signal.aborted) throw new Error("ask was cancelled");
-}
-
-async function askCustom(ctx: any, question: AskQuestion, signal: AbortSignal): Promise<string | undefined> {
+async function askCustom(ctx: UiContext, question: AskQuestion, signal: AbortSignal): Promise<string | undefined> {
   abortIfNeeded(signal);
   const value = await ctx.ui.input(question.header ?? "Custom answer", question.question, { signal });
   const trimmed = typeof value === "string" ? value.trim() : "";
   return trimmed || undefined;
 }
 
-async function askSingle(ctx: any, question: AskQuestion, signal: AbortSignal): Promise<string[] | undefined> {
-  const choices = question.options.map(optionText);
-  if (question.custom !== false) choices.push(CUSTOM_CHOICE);
-  choices.push(CANCEL_CHOICE);
+async function askSingle(ctx: UiContext, question: AskQuestion, signal: AbortSignal): Promise<string[]> {
+  if (ctx.ui.custom) return askSingleWithQuestionSelect(ctx, question, signal);
 
-  const choice = await ctx.ui.select(question.question, choices, { signal });
-  abortIfNeeded(signal);
-  if (!choice || choice === CANCEL_CHOICE) return undefined;
-  if (choice === CUSTOM_CHOICE) {
-    const custom = await askCustom(ctx, question, signal);
-    return custom ? [custom] : undefined;
+  const choices = new ChoiceSet(question.options);
+
+  while (true) {
+    const choice = await ctx.ui.select(question.question, choices.singleChoices(question.custom), { signal });
+    abortIfNeeded(signal);
+
+    if (!choice || choice === CANCEL_CHOICE) throw new AskCancelled("user cancelled the question request");
+    if (choice === CUSTOM_CHOICE) {
+      const custom = await askCustom(ctx, question, signal);
+      if (custom) return [custom];
+      continue;
+    }
+
+    return [choices.labelForChoice(choice)];
   }
-  return [optionLabel(choice, question.options)];
 }
 
-async function askMultiple(ctx: any, question: AskQuestion, signal: AbortSignal): Promise<string[] | undefined> {
+async function askSingleWithQuestionSelect(ctx: UiContext, question: AskQuestion, signal: AbortSignal): Promise<string[]> {
+  while (true) {
+    abortIfNeeded(signal);
+    const result = await renderQuestionSelect(ctx, question, new Set(), false);
+    abortIfNeeded(signal);
+
+    if (result.type === "cancel") throw new AskCancelled("user cancelled the question request");
+    if (result.type === "submit") return result.selected;
+
+    const custom = await askCustom(ctx, question, signal);
+    if (custom) return [custom];
+  }
+}
+
+async function askMultiple(ctx: UiContext, question: AskQuestion, signal: AbortSignal): Promise<string[]> {
+  if (ctx.ui.custom) return askMultipleWithCheckboxes(ctx, question, signal);
+
+  const choices = new ChoiceSet(question.options);
+
+  while (true) {
+    abortIfNeeded(signal);
+    const choice = await ctx.ui.select(`${question.question}${choices.selectedSummary()}`, choices.multipleChoices(question.custom), { signal });
+    abortIfNeeded(signal);
+
+    if (!choice || choice === CANCEL_CHOICE) throw new AskCancelled("user cancelled the question request");
+    if (choice === DONE_CHOICE) return choices.selectedLabels();
+    if (choice === CUSTOM_CHOICE) {
+      const custom = await askCustom(ctx, question, signal);
+      if (custom) choices.toggle(custom);
+      continue;
+    }
+
+    choices.toggle(choices.labelForChoice(choice));
+  }
+}
+
+function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: Set<string>, multiple: boolean): Promise<QuestionSelectResult> {
+  return ctx.ui.custom!<QuestionSelectResult>((tui, _theme, _keybindings, done) => {
+    let index = 0;
+    const optionCount = question.options.length;
+    const customSelections = Array.from(selected).filter((label) => !question.options.some((option) => option.label === label));
+    const customSelectionStart = optionCount;
+    const hasCustom = question.custom;
+    const customIndex = optionCount + customSelections.length;
+    const cancelIndex = customIndex + (hasCustom ? 1 : 0);
+    const rowCount = cancelIndex + 1;
+
+    function move(delta: number) {
+      index = (index + delta + rowCount) % rowCount;
+      tui.requestRender();
+    }
+
+    function selectedLabels() {
+      return Array.from(selected);
+    }
+
+    function labelAtIndex() {
+      if (index < optionCount) return question.options[index]?.label;
+      if (index >= customSelectionStart && index < customIndex) return customSelections[index - customSelectionStart];
+      return undefined;
+    }
+
+    function toggle() {
+      const label = labelAtIndex();
+      if (!label) return;
+      if (selected.has(label)) selected.delete(label);
+      else selected.add(label);
+      tui.requestRender();
+    }
+
+    function submitCurrent() {
+      const label = labelAtIndex();
+      if (multiple) done({ type: "submit", selected: selectedLabels() });
+      else if (label) done({ type: "submit", selected: [label] });
+    }
+
+    return {
+      render(width: number) {
+        const safeWidth = Math.max(0, width);
+        const accent = (text: string) => {
+          const themeLike = _theme as { fg?: (color: string, value: string) => string } | undefined;
+          return themeLike?.fg ? themeLike.fg("accent", text) : `\u001b[36m${text}\u001b[39m`;
+        };
+        const dim = (text: string) => {
+          const themeLike = _theme as { fg?: (color: string, value: string) => string } | undefined;
+          return themeLike?.fg ? themeLike.fg("dim", text) : `\u001b[2m${text}\u001b[22m`;
+        };
+        const border = accent("─".repeat(safeWidth));
+        const optionRows = question.options.map((option, optionIndex) => {
+          const cursor = optionIndex === index ? "→" : " ";
+          const marker = multiple ? `${selected.has(option.label) ? "☑" : "☐"} ` : "";
+          const text = option.description ? `${option.label} — ${option.description}` : option.label;
+          return `${cursor} ${marker}${text}`;
+        });
+        const customRows = multiple
+          ? customSelections.map((label, customSelectionIndex) => {
+            const rowIndex = customSelectionStart + customSelectionIndex;
+            return `${rowIndex === index ? "→" : " "} ☑ ${label}`;
+          })
+          : [];
+        const actionRows = [
+          ...(hasCustom ? [`${index === customIndex ? "→" : " "} ${CUSTOM_CHOICE}`] : []),
+          `${index === cancelIndex ? "→" : " "} ${CANCEL_CHOICE}`,
+        ];
+        const hint = multiple
+          ? "↑↓ navigate   space toggle   enter confirm   escape/ctrl+c cancel"
+          : "↑↓ navigate   enter select   escape/ctrl+c cancel";
+        const lines = [border, "", question.question, "", ...optionRows, ...customRows, ...actionRows, "", border, "", accent(hint)];
+        return lines.map((line) => line.slice(0, safeWidth));
+      },
+      handleInput(data: string) {
+        if (data === "\u001b[A") move(-1);
+        else if (data === "\u001b[B") move(1);
+        else if (data === " " && multiple) toggle();
+        else if (data === "\r" || data === "\n") {
+          if (index === customIndex) done({ type: "custom", selected: selectedLabels() });
+          else if (index === cancelIndex) done({ type: "cancel" });
+          else submitCurrent();
+        } else if (data === "\u001b" || data === "\u0003") done({ type: "cancel" });
+      },
+      invalidate() {},
+    };
+  });
+}
+
+async function askMultipleWithCheckboxes(ctx: UiContext, question: AskQuestion, signal: AbortSignal): Promise<string[]> {
   const selected = new Set<string>();
 
   while (true) {
     abortIfNeeded(signal);
-    const choices = question.options.map((option) => {
-      const prefix = selected.has(option.label) ? "✓" : " ";
-      return `${prefix} ${optionText(option)}`;
-    });
-    if (question.custom !== false) choices.push(CUSTOM_CHOICE);
-    choices.push(DONE_CHOICE, CANCEL_CHOICE);
-
-    const suffix = selected.size > 0 ? `\n\nSelected: ${Array.from(selected).join("; ")}` : "";
-    const choice = await ctx.ui.select(`${question.question}${suffix}`, choices, { signal });
+    const result = await renderQuestionSelect(ctx, question, selected, true);
     abortIfNeeded(signal);
 
-    if (!choice || choice === CANCEL_CHOICE) return undefined;
-    if (choice === DONE_CHOICE) return Array.from(selected);
-    if (choice === CUSTOM_CHOICE) {
-      const custom = await askCustom(ctx, question, signal);
-      if (custom) {
-        if (selected.has(custom)) selected.delete(custom);
-        else selected.add(custom);
-      }
-      continue;
-    }
+    if (result.type === "cancel") throw new AskCancelled("user cancelled the question request");
+    if (result.type === "submit") return result.selected;
 
-    const normalized = choice.replace(/^[✓ ]\s/, "");
-    const label = optionLabel(normalized, question.options);
-    if (selected.has(label)) selected.delete(label);
-    else selected.add(label);
+    const custom = await askCustom(ctx, question, signal);
+    if (custom) selected.add(custom);
   }
+}
+
+async function askQuestion(ctx: UiContext, question: AskQuestion, signal: AbortSignal): Promise<string[]> {
+  return question.multiple ? askMultiple(ctx, question, signal) : askSingle(ctx, question, signal);
 }
 
 export default function (pi: ExtensionAPI) {
   pi.registerTool({
-    name: "ask",
-    label: "Ask User",
-    description: "Ask the user structured questions with pre-filled answer choices and return their answers.",
-    promptSnippet: "Ask the user structured questions with pre-filled answer choices.",
+    name: "question",
+    label: "Question",
+    description: `Use this tool when you need to ask the user questions during execution. This allows you to:
+1. Gather user preferences or requirements
+2. Clarify ambiguous instructions
+3. Get decisions on implementation choices as you work
+4. Offer choices to the user about what direction to take.
+
+Usage notes:
+- Ask questions with concise, pre-filled answer choices when that reduces ambiguity
+- When \`custom\` is enabled (default), a "Type your own answer" option is added automatically; don't include "Other" or catch-all options
+- Answers are returned as arrays of labels; set \`multiple: true\` to allow selecting more than one
+- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label`,
+    promptSnippet: "Ask the user structured questions with pre-filled answer choices and return their answers.",
     promptGuidelines: [
-      "Use ask when blocked by an important product, design, or implementation decision and pre-filled options would reduce ambiguity.",
-      "Do not use ask for tool permissions, trivial confirmations, or questions answerable from repository context.",
+      "Use question when you need to ask the user a clarification, preference, requirement, or design-decision question during execution.",
+      "Prefer question over plain assistant text when the user explicitly asks you to ask questions, interview them, or walk through decisions one at a time.",
+      "Do not use question for tool permissions, trivial confirmations, or questions answerable from repository context.",
     ],
     parameters: Type.Object({
       questions: Type.Array(Type.Object({
@@ -130,29 +347,25 @@ export default function (pi: ExtensionAPI) {
         custom: Type.Optional(Type.Boolean({ description: "Allow a custom typed answer. Defaults to true." })),
       }), { minItems: 1 }),
     }),
-    async execute(_toolCallId: string, params: { questions?: AskQuestion[] }, signal: AbortSignal, onUpdate: ((update: { content: Array<{ type: "text"; text: string }> }) => void) | undefined, ctx: any) {
-      const questions = (params.questions ?? []) as AskQuestion[];
+    async execute(_toolCallId: string, params: AskParams, signal: AbortSignal, onUpdate: ((update: ToolUpdate) => void) | undefined, ctx: UiContext) {
+      const questions = normalizeAskInput(params);
       const answers: AskAnswer[] = [];
 
       onUpdate?.({ content: [{ type: "text", text: `Asking user ${questions.length} question${questions.length === 1 ? "" : "s"}…` }] });
 
-      for (let index = 0; index < questions.length; index++) {
-        const question = questions[index];
-        abortIfNeeded(signal);
-        ctx.ui.notify(questionTitle(question, index, questions.length), "info");
-
-        const selected = question.multiple
-          ? await askMultiple(ctx, question, signal)
-          : await askSingle(ctx, question, signal);
-
-        if (!selected) {
-          return {
-            content: [{ type: "text", text: "User cancelled the ask request." }],
-            details: { cancelled: true, answers },
-          };
+      try {
+        for (let index = 0; index < questions.length; index++) {
+          const question = questions[index];
+          abortIfNeeded(signal);
+          ctx.ui.notify(questionTitle(question, index, questions.length), "info");
+          answers.push({ question: question.question, selected: await askQuestion(ctx, question, signal) });
         }
-
-        answers.push({ question: question.question, selected });
+      } catch (error) {
+        if (!(error instanceof AskCancelled)) throw error;
+        return {
+          content: [{ type: "text", text: "User cancelled the question request." }],
+          details: { cancelled: true, answers },
+        };
       }
 
       return {
