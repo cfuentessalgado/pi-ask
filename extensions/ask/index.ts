@@ -46,6 +46,7 @@ type UiContext = {
     input(header: string, question: string, options: { signal: AbortSignal }): Promise<unknown>;
     select(question: string, choices: string[], options: { signal: AbortSignal }): Promise<string | undefined>;
     custom?<T>(factory: (tui: { requestRender(): void }, theme: unknown, keybindings: unknown, done: (result: T) => void) => CustomComponent): Promise<T>;
+    setWorkingIndicator?(options?: { frames: string[]; intervalMs?: number }): void;
     notify(title: string, level: "info" | "success" | "warning" | "error"): void;
   };
 };
@@ -402,6 +403,10 @@ Usage notes:
 
       onUpdate?.({ content: [{ type: "text", text: `Asking user ${questions.length} question${questions.length === 1 ? "" : "s"}…` }] });
 
+      // The active tool normally keeps Pi's working spinner animating. On
+      // terminals that redraw the whole screen for each update (notably some
+      // mobile SSH clients), that looks like continuous dialog flicker.
+      ctx.ui.setWorkingIndicator?.({ frames: [] });
       try {
         for (let index = 0; index < questions.length; index++) {
           const question = questions[index];
@@ -415,6 +420,8 @@ Usage notes:
           content: [{ type: "text", text: "User cancelled the question request." }],
           details: { cancelled: true, answers },
         };
+      } finally {
+        ctx.ui.setWorkingIndicator?.();
       }
 
       return {

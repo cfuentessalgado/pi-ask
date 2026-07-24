@@ -105,6 +105,7 @@ test("multiple-choice questions toggle options until Done", async () => {
 test("custom question UI wraps prompts, options, and descriptions to the terminal width", async () => {
   const tool = registeredTool();
   let renderedLines: string[] = [];
+  const workingIndicatorCalls: Array<{ frames: string[] } | undefined> = [];
 
   const result = await tool.execute("1", {
     questions: [{
@@ -129,10 +130,12 @@ test("custom question UI wraps prompts, options, and descriptions to the termina
       },
       async input() { return undefined; },
       async select() { return undefined; },
+      setWorkingIndicator(options?: { frames: string[] }) { workingIndicatorCalls.push(options); },
       notify() {},
     },
   });
 
+  assert.deepEqual(workingIndicatorCalls, [{ frames: [] }, undefined]);
   assert.ok(renderedLines.length > 8);
   assert.ok(renderedLines.every((line) => visibleWidth(line) <= 24));
   assert.match(renderedLines.join("\n"), /offline-first\s+synchronization/);
