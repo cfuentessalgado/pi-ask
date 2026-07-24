@@ -209,6 +209,8 @@ async function askMultiple(ctx: UiContext, question: AskQuestion, signal: AbortS
 function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: Set<string>, multiple: boolean): Promise<QuestionSelectResult> {
   return ctx.ui.custom!<QuestionSelectResult>((tui, _theme, _keybindings, done) => {
     let index = 0;
+    let cachedWidth: number | undefined;
+    let cachedLines: string[] | undefined;
     const optionCount = question.options.length;
     const customSelections = Array.from(selected).filter((label) => !question.options.some((option) => option.label === label));
     const customSelectionStart = optionCount;
@@ -217,9 +219,15 @@ function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: S
     const cancelIndex = customIndex + (hasCustom ? 1 : 0);
     const rowCount = cancelIndex + 1;
 
+    function refresh() {
+      cachedWidth = undefined;
+      cachedLines = undefined;
+      tui.requestRender();
+    }
+
     function move(delta: number) {
       index = (index + delta + rowCount) % rowCount;
-      tui.requestRender();
+      refresh();
     }
 
     function selectedLabels() {
@@ -237,7 +245,7 @@ function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: S
       if (!label) return;
       if (selected.has(label)) selected.delete(label);
       else selected.add(label);
-      tui.requestRender();
+      refresh();
     }
 
     function submitCurrent() {
@@ -248,6 +256,8 @@ function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: S
 
     return {
       render(width: number) {
+        if (cachedLines && cachedWidth === width) return cachedLines;
+
         // A custom component must never return a line wider than `width`.  Do
         // not use String#slice here: it loses text, splits Unicode glyphs, and
         // can corrupt ANSI styling. Wrap all variable-length content instead.
@@ -311,6 +321,8 @@ function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: S
           : "↑↓ navigate   enter select   escape/ctrl+c cancel";
         lines.push("", border, "");
         addWrapped(accent(hint));
+        cachedWidth = width;
+        cachedLines = lines;
         return lines;
       },
       handleInput(data: string) {
@@ -323,7 +335,10 @@ function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: S
           else submitCurrent();
         } else if (data === "\u001b" || data === "\u0003") done({ type: "cancel" });
       },
-      invalidate() {},
+      invalidate() {
+        cachedWidth = undefined;
+        cachedLines = undefined;
+      },
     };
   });
 }

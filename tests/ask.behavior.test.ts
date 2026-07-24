@@ -120,6 +120,10 @@ test("custom question UI wraps prompts, options, and descriptions to the termina
         let selection: any;
         const component = factory({ requestRender() {} }, undefined, undefined, (value: any) => { selection = value; });
         renderedLines = component.render(24);
+        assert.equal(component.render(24), renderedLines, "unchanged frames should reuse cached lines");
+        component.handleInput("\u001b[B");
+        assert.notEqual(component.render(24), renderedLines, "navigation should invalidate cached lines");
+        component.handleInput("\u001b[A");
         component.handleInput("\r");
         return Promise.resolve(selection);
       },
