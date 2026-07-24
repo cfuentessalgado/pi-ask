@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 type AskOption = {
@@ -247,7 +248,12 @@ function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: S
 
     return {
       render(width: number) {
-        const safeWidth = Math.max(0, width);
+        // A custom component must never return a line wider than `width`.  Do
+        // not use String#slice here: it loses text, splits Unicode glyphs, and
+        // can corrupt ANSI styling. Wrap all variable-length content instead.
+        if (width <= 0) return [];
+
+        const renderWidth = Math.max(1, width);
         const accent = (text: string) => {
           const themeLike = _theme as { fg?: (color: string, value: string) => string } | undefined;
           return themeLike?.fg ? themeLike.fg("accent", text) : `\u001b[36m${text}\u001b[39m`;
@@ -256,28 +262,56 @@ function renderQuestionSelect(ctx: UiContext, question: AskQuestion, selected: S
           const themeLike = _theme as { fg?: (color: string, value: string) => string } | undefined;
           return themeLike?.fg ? themeLike.fg("dim", text) : `\u001b[2m${text}\u001b[22m`;
         };
-        const border = accent("─".repeat(safeWidth));
-        const optionRows = question.options.map((option, optionIndex) => {
+        const lines: string[] = [];
+
+        function addWrapped(text: string) {
+          lines.push(...wrapTextWithAnsi(text, renderWidth));
+        }
+
+        function addWrappedWithPrefix(prefix: string, text: string) {
+          const prefixWidth = visibleWidth(prefix);
+          if (prefixWidth >= renderWidth) {
+            addWrapped(prefix + text);
+            return;
+          }
+
+          const wrapped = wrapTextWithAnsi(text, renderWidth - prefixWidth);
+          const continuationPrefix = " ".repeat(prefixWidth);
+          for (let lineIndex = 0; lineIndex < wrapped.length; lineIndex++) {
+            lines.push(`${lineIndex === 0 ? prefix : continuationPrefix}${wrapped[lineIndex]}`);
+          }
+        }
+
+        const border = accent("─".repeat(renderWidth));
+        lines.push(border, "");
+        addWrapped(question.question);
+        lines.push("");
+
+        for (let optionIndex = 0; optionIndex < question.options.length; optionIndex++) {
+          const option = question.options[optionIndex]!;
           const cursor = optionIndex === index ? "→" : " ";
           const marker = multiple ? `${selected.has(option.label) ? "☑" : "☐"} ` : "";
-          const text = option.description ? `${option.label} — ${option.description}` : option.label;
-          return `${cursor} ${marker}${text}`;
-        });
-        const customRows = multiple
-          ? customSelections.map((label, customSelectionIndex) => {
+          addWrappedWithPrefix(`${cursor} ${marker}`, option.label);
+          if (option.description) addWrappedWithPrefix("    ", dim(option.description));
+        }
+
+        if (multiple) {
+          for (let customSelectionIndex = 0; customSelectionIndex < customSelections.length; customSelectionIndex++) {
+            const label = customSelections[customSelectionIndex]!;
             const rowIndex = customSelectionStart + customSelectionIndex;
-            return `${rowIndex === index ? "→" : " "} ☑ ${label}`;
-          })
-          : [];
-        const actionRows = [
-          ...(hasCustom ? [`${index === customIndex ? "→" : " "} ${CUSTOM_CHOICE}`] : []),
-          `${index === cancelIndex ? "→" : " "} ${CANCEL_CHOICE}`,
-        ];
+            addWrappedWithPrefix(`${rowIndex === index ? "→" : " "} ☑ `, label);
+          }
+        }
+
+        if (hasCustom) addWrappedWithPrefix(`${index === customIndex ? "→" : " "} `, CUSTOM_CHOICE);
+        addWrappedWithPrefix(`${index === cancelIndex ? "→" : " "} `, CANCEL_CHOICE);
+
         const hint = multiple
           ? "↑↓ navigate   space toggle   enter confirm   escape/ctrl+c cancel"
           : "↑↓ navigate   enter select   escape/ctrl+c cancel";
-        const lines = [border, "", question.question, "", ...optionRows, ...customRows, ...actionRows, "", border, "", accent(hint)];
-        return lines.map((line) => line.slice(0, safeWidth));
+        lines.push("", border, "");
+        addWrapped(accent(hint));
+        return lines;
       },
       handleInput(data: string) {
         if (data === "\u001b[A") move(-1);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import askExtension from "../extensions/ask/index.ts";
 
 type RegisteredTool = {
@@ -99,6 +100,41 @@ test("multiple-choice questions toggle options until Done", async () => {
 
   assert.deepEqual(result.details.answers, [{ question: "UI style?", selected: ["Minimal", "Vim keys"] }]);
   assert.equal(fake.selectCalls[2].question, "UI style?\n\nSelected: Minimal; Vim keys");
+});
+
+test("custom question UI wraps prompts, options, and descriptions to the terminal width", async () => {
+  const tool = registeredTool();
+  let renderedLines: string[] = [];
+
+  const result = await tool.execute("1", {
+    questions: [{
+      question: "Which persistence strategy best fits the offline-first synchronization requirements?",
+      options: [{
+        label: "Embedded SQLite database with migration support",
+        description: "Keeps local data durable while users are disconnected.",
+      }],
+    }],
+  }, new AbortController().signal, undefined, {
+    ui: {
+      custom(factory: any) {
+        let selection: any;
+        const component = factory({ requestRender() {} }, undefined, undefined, (value: any) => { selection = value; });
+        renderedLines = component.render(24);
+        component.handleInput("\r");
+        return Promise.resolve(selection);
+      },
+      async input() { return undefined; },
+      async select() { return undefined; },
+      notify() {},
+    },
+  });
+
+  assert.ok(renderedLines.length > 8);
+  assert.ok(renderedLines.every((line) => visibleWidth(line) <= 24));
+  assert.match(renderedLines.join("\n"), /offline-first\s+synchronization/);
+  assert.match(renderedLines.join("\n"), /migration\s+support/);
+  assert.match(renderedLines.join("\n"), /disconnected/);
+  assert.deepEqual(result.details.answers[0].selected, ["Embedded SQLite database with migration support"]);
 });
 
 test("cancellation returns partial answers without throwing", async () => {
