@@ -42,6 +42,7 @@ type QuestionSelectResult =
   | { type: "cancel" };
 
 type UiContext = {
+  mode: "tui" | "rpc" | "json" | "print";
   ui: {
     input(header: string, question: string, options: { signal: AbortSignal }): Promise<unknown>;
     select(question: string, choices: string[], options: { signal: AbortSignal }): Promise<string | undefined>;
@@ -152,7 +153,7 @@ async function askCustom(ctx: UiContext, question: AskQuestion, signal: AbortSig
 }
 
 async function askSingle(ctx: UiContext, question: AskQuestion, signal: AbortSignal): Promise<string[]> {
-  if (ctx.ui.custom) return askSingleWithQuestionSelect(ctx, question, signal);
+  if (ctx.mode === "tui" && ctx.ui.custom) return askSingleWithQuestionSelect(ctx, question, signal);
 
   const choices = new ChoiceSet(question.options);
 
@@ -186,7 +187,7 @@ async function askSingleWithQuestionSelect(ctx: UiContext, question: AskQuestion
 }
 
 async function askMultiple(ctx: UiContext, question: AskQuestion, signal: AbortSignal): Promise<string[]> {
-  if (ctx.ui.custom) return askMultipleWithCheckboxes(ctx, question, signal);
+  if (ctx.mode === "tui" && ctx.ui.custom) return askMultipleWithCheckboxes(ctx, question, signal);
 
   const choices = new ChoiceSet(question.options);
 
